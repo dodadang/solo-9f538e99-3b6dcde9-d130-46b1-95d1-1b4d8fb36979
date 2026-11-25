@@ -3,4 +3,16 @@ services:
     build: .
     ports:
       - "5000:5000"
+    environment:
+      ARCHIVE_ROOT: /data/archive
+    volumes:
+      - archive-data:/data/archive
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/').read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     restart: unless-stopped
+
+volumes:
+  archive-data:

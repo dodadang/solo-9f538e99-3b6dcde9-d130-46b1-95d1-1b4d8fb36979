@@ -39,6 +39,35 @@
 </div>
 {% endif %}
 
+{% if archive.manifest %}
+<div class="card small">
+  <div>当前归档：<b>{{ archive.manifest.image.name }}</b>
+    （{{ archive.manifest.image.size }} 字节，{{ archive.manifest.image.n_chunks }} 块，
+    读取上限 {{ archive.manifest.read_limit }} 块/原块）</div>
+  <div>归档代：<code>{{ archive.manifest.generation }}</code>，建立于 {{ archive.manifest.created_at }}</div>
+  <div>归档 SHA-256：<code>{{ archive.manifest.image.sha256 }}</code></div>
+  <div>归档目录：<code>{{ archive_root }}</code></div>
+</div>
+{% elif archive.error %}
+<div class="flash">归档清单异常：{{ archive.error }}</div>
+{% endif %}
+
+{% if archive.manifest %}
+<div class="card">
+  <a href="{{ url_for('download_new') }}">⬇ 下载新图</a>
+  {% if archive.simulated %}
+  <span class="bad">
+    {% if archive.center_offline %}中心图源离线{% endif %}
+    {% if archive.center_offline and archive.offline_station is not none %}，{% endif %}
+    {% if archive.offline_station is not none %}S{{ archive.offline_station + 1 }} 离线{% endif %}
+    → 仅从在线归档站取块、按归档原长拼图并核对 SHA-256
+  </span>
+  {% else %}
+  <span class="small">（全部在线时直接下发上传图）</span>
+  {% endif %}
+</div>
+{% endif %}
+
 {% if image %}
 <h2>2. 登记终端首播实收块号（启用 {{ min_terminals }}~{{ max_terminals }} 台）</h2>
 <form method="post" action="{{ url_for('setup_terminals') }}">
@@ -132,7 +161,117 @@
 {% endfor %}
 {% endif %}
 
-<form method="post" action="{{ url_for('reset') }}" onsubmit="return confirm('确定清空整场演练？');">
+<h2>6. 终端应急归档</h2>
+{% if not image %}
+<div class="flash">当前没有上传图。若已有归档，可直接在下方做离线取图与单块读取演练。</div>
+{% endif %}
+{% if terminal_rows %}
+<form method="post" action="{{ url_for('create_archive') }}">
+  <div class="card">
+    <div class="small">选择已校验通过（SHA-256 相符）的终端作为归档站，填各站最多能存的
+      4 KiB 块数；再把取回一个原块的读取上限设为 1 或 2 块。只有能容忍任一归档站
+      离线的布局才会落盘。</div>
+    <table>
+      <tr><th>归档站</th><th>终端</th><th>已校验</th><th>容量（4 KiB 块）</th></tr>
+      {% for t in terminal_rows %}
+      <tr>
+        <td><input type="checkbox" name="archive_station_{{ t.index }}" {% if t.completed %}checked{% endif %}></td>
+        <td>{{ t.name }}</td>
+        <td>{% if t.completed %}<span class="ok">是</span>{% else %}<span class="bad">否</span>{% endif %}</td>
+        <td><input type="number" name="capacity_{{ t.index }}" min="0" max="{{ max_chunks }}"
+             value="{{ image.n_chunks if image else 1 }}" style="width:5em"></td>
+      </tr>
+      {% endfor %}
+    </table>
+    <label>取回一个原块的读取上限
+      <select name="read_limit">
+        {% for rl in archive_read_limits %}<option value="{{ rl }}">{{ rl }} 块</option>{% endfor %}
+      </select>
+    </label>
+  </div>
+  <button type="submit">规划并建立归档</button>
+</form>
+{% endif %}
+
+{% if archive.manifest %}
+<h3>各归档站目录</h3>
+<table>
+  <tr><th>站</th><th>终端</th><th>目录</th><th>容量</th><th>实际占用</th><th>剩余</th><th>在线状态</th></tr>
+  {% for s in archive.stations %}
+  <tr>
+    <td>S{{ s.index + 1 }}</td>
+    <td>{{ s.name }}</td>
+    <td><code>{{ s.dir }}</code></td>
+    <td>{{ s.capacity }}</td>
+    <td>{{ s.used }}</td>
+    <td>{{ s.avail }}</td>
+    <td>{% if s.offline %}<span class="bad">已模拟离线</span>{% else %}<span class="ok">在线</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h3>原块存法与取回读取块数</h3>
+<table>
+  <tr><th>块</th><th>存法</th><th>分布</th><th>全在线读取</th>
+    {% for s in archive.stations %}<th>S{{ s.index + 1 }} 离线</th>{% endfor %}</tr>
+  {% for b in archive.blocks %}
+  <tr>
+    <td>#{{ b.block }}</td>
+    <td>{{ b.method_name }}</td>
+    <td class="small">{{ b.detail }}</td>
+    <td>{{ b.reads_online }} 块</td>
+    {% for s in archive.stations %}
+    <td>{% if b.reads_if_offline[s.index] is none %}<span class="bad">不可取</span>{% else %}{{ b.reads_if_offline[s.index] }} 块{% endif %}</td>
+    {% endfor %}
+  </tr>
+  {% endfor %}
+</table>
+
+<h3>故障模拟</h3>
+<form method="post" action="{{ url_for('simulate') }}">
+  <div class="card">
+    <label><input type="checkbox" name="center_offline" {% if archive.center_offline %}checked{% endif %}> 中心图源离线</label>
+
+    <label>归档站离线
+      <select name="offline_station">
+        <option value="">无</option>
+        {% for s in archive.stations %}
+        <option value="{{ s.index }}" {% if archive.offline_station == s.index %}selected{% endif %}>S{{ s.index + 1 }}（{{ s.name }}）</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="small">模拟生效后，上方「下载新图」只从在线归档站取块，按归档原长拼图并核对 SHA-256。</div>
+  </div>
+  <button type="submit">应用故障模拟</button>
+</form>
+
+<h3>单独取回原块</h3>
+<form method="post" action="{{ url_for('retrieve_block') }}">
+  <div class="card">
+    <label>块号 #<input type="number" name="block" min="1" max="{{ archive.manifest.image.n_chunks }}" value="1" style="width:4em"></label>
+
+    <label>按哪个站离线取回
+      <select name="offline_station">
+        <option value="">全在线</option>
+        {% for s in archive.stations %}
+        <option value="{{ s.index }}" {% if archive.offline_station == s.index %}selected{% endif %}>S{{ s.index + 1 }} 离线</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <button type="submit">从在线归档站取回该块</button>
+</form>
+{% if last_block %}
+<div class="card">
+  上次取回：块 #{{ last_block.block }}，实际读取 <b>{{ last_block.reads }}</b> 块
+  （{% for r in last_block.read_refs %}S{{ r.station + 1 }}/{% if r.type == 'block' %}块#{{ r.block + 1 }}{% else %}校验{% endif %}{% if not loop.last %} + {% endif %}{% endfor %}），
+  返回 {{ last_block.returned_len }} 字节（归档存 {{ last_block.stored_len }} 字节，按原长截断）。
+  <a href="{{ url_for('download_block') }}">下载该块</a>
+</div>
+{% endif %}
+{% endif %}
+
+<form method="post" action="{{ url_for('reset') }}" onsubmit="return confirm('确定清空整场演练？归档数据会保留。');">
   <button type="submit">重置演练</button>
 </form>
 </body>
